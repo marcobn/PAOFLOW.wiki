@@ -975,3 +975,119 @@ One caveat tied to your own debugging history: with the **wrong injection sign**
 | Rashba–Edelstein | Optional/test | interband but Fermi‑surface‑weighted; expect small effect, worth a one‑off check |
 
 Bottom line: the nonlocal velocity correction is **essential and physically required for optical response**, **irrelevant by construction for transport/band quantities**, and **negligible‑but‑harmless for SHC/AHC**. Your observations are precisely what the theory predicts — there's no inconsistency, and your no‑NLV Hall numbers agreeing with published data is the correct, expected behavior.
+
+# Feasibility: Non-local velocity (NLV) correction for USPP / PAW
+
+**Status:** Scoping / feasibility — no implementation committed.
+**Scope:** Ultrasoft (USPP) **and** PAW.
+**Validation target:** reuse a Cu/Si-style example with an ultrasoft pseudopotential.
+**Related:** [TODOs/nonlocal_velocity_correction.md](nonlocal_velocity_correction.md),
+[src/PAOFLOW/hamiltonian/nonlocal_velocity.py](../src/PAOFLOW/hamiltonian/nonlocal_velocity.py)
+
+## TL;DR
+
+The existing Kleinman–Bylander (KB) velocity correction can be reused almost
+verbatim for the **potential** part of USPP/PAW pseudos (they just supply a
+different `D_ij`). The blocker is the physically-required **augmentation /
+overlap term**, which is *energy-dependent* and therefore cannot be expressed
+as a static addition to `dHksp` the way the current correction is. That single
+fact separates the "easy" reuse from the "hard" architectural change. Recommend
+estimating the magnitude of the augmentation term before committing to the
+rewrite.
+
+## Current state
+
+- `nonlocal_velocity.py` implements the separable KB correction
+  `Δp = (m/iℏ) Σ_I [P† Dᴵ Pᵅ − h.c.]`, **norm-conserving only**, enforced by
+  `_require_nc` (raises on `US`/`PAW`).
+- `read_upf.py` parses only `beta` / `dion`. **No augmentation parsing**:
+  `PP_AUGMENTATION`, `PP_QIJL`/`PP_QIJ`, `PP_Q`/`qqq`, `PP_RINNER`,
+  `PP_QFCOEF`, `nqf`, `nqlc`.
+- The correction is injected into `dHksp` (= ∂H/∂k) **before** diagonalization,
+  which assumes an orthonormal basis (S = I).
+
+## What carries over unchanged
+
+- The separable structure `Δp = (m/iℏ) Σ_I [P† Dᴵ Pᵅ − h.c.]` is identical for
+  USPP; only `D_ij` (screened) differs. Once parsed, the existing scalar and
+  `(j,m_j)` k-space builders work as-is. `_require_nc` relaxes to accept
+  `US`/`PAW`.
+- The two-center radial-Bessel machinery in `_two_center` can compute the
+  new `Q`-weighted overlaps with no new math.
+
+## Physics gaps
+
+### USPP
+
+1. **`D_ij` (screened/augmented):** the KB term works as-is once `D` is parsed —
+   structure identical to NC.
+2. **Overlap operator:** `S = 1 + Σ_ij q_ij |β_i⟩⟨β_j|`, with
+   `q_ij = ∫ Q_ij(r) dr`. The eigenproblem becomes generalized,
+   `H|ψ⟩ = ε S|ψ⟩`, and the velocity becomes
+   `v = ∂H/∂k − ε ∂S/∂k`. The `[r,S]` / augmentation contribution enters
+   optical matrix elements with an `(ε_n, ε_m)`-dependent prefactor →
+   **band/energy-dependent**, so it cannot be folded into `dHksp` as a static
+   operator.
+
+### PAW (additional)
+
+3. **Partial-wave dipole correction:**
+   `⟨φ_AE|r|φ_AE⟩ − ⟨φ_PS|r|φ_PS⟩` (intra-atomic). Requires `PP_AEWFC` /
+   `PP_PSWFC` and the `PP_PAW` block — another term on top of USPP.
+
+## Architectural crux
+
+PAOFLOW's PAO basis is Löwdin-orthonormalized, so `S ≈ I` *at the Hamiltonian
+level*, but the augmentation correction to the *current/velocity* operator is
+irreducibly energy-dependent. It must be applied **after** diagonalization in
+the band basis (or via a reconstructed `S(k)` and a generalized velocity),
+neither of which the current `gradient → inject → momenta` pipeline supports.
+This is the high-risk part: it touches the orthonormality assumption baked into
+`do_gradient` / `do_momentum`.
+
+## Effort / risk
+
+| Piece | Effort | Risk |
+|---|---|---|
+| Parse augmentation data + relax NC guard | Moderate | Low |
+| Reuse KB term with USPP `D_ij` (partial physics) | Low | Low |
+| `Q`-weighted two-center overlaps | Moderate | Low |
+| Energy-dependent aug term → band-basis path | High | High |
+| PAW partial-wave dipole | Moderate | Medium |
+| Validation vs QE `epsilon.x` (USPP Cu/Si) | Moderate | Medium* |
+
+\* **Reference caveat:** QE's `epsilon.x` itself often *omits* the USPP
+augmentation in the velocity, so a naive comparison may "agree" only because
+both neglect the same term. Reference semantics must be pinned down.
+
+## Recommended phasing
+
+- **P0** — Parse augmentation data (`PP_AUGMENTATION` etc.) + assert/relax the
+  `_require_nc` guard.
+- **P1** — Reuse the existing KB path with the USPP `D_ij` (cheap partial-physics
+  win).
+- **P2** — Estimate the **magnitude** of the augmentation term for the target
+  (Cu d→s) *before* the architectural change.
+- **P3** — If significant, choose post-diagonalization correction vs. generalized
+  `v = ∂H/∂k − ε ∂S/∂k`.
+- **P4** — PAW partial-wave dipole.
+- **P5** — Validate against a GBRV / pslibrary USPP for Cu or Si.
+
+## Key open question (go / no-go)
+
+Is the overlap / augmentation term numerically significant for the target
+spectra? For shallow-core ultrasoft sets it may be small enough that **P1 alone**
+gets most of the way — which would let the expensive architectural change be
+skipped entirely.
+
+## Relevant files
+
+- `src/PAOFLOW/hamiltonian/nonlocal_velocity.py` — `_require_nc`, the KB builders
+  (`build_nonlocal_velocity_kspace`, `build_nonlocal_velocity_jm_kspace`),
+  `_dion_lm_expanded`.
+- `src/PAOFLOW/inputs/read_upf.py` — add `PP_AUGMENTATION` / `PP_QIJL` / `PP_Q`
+  parsing; PAW `PP_AEWFC`/`PP_PSWFC`/`PP_PAW`.
+- `src/PAOFLOW/PAOFLOW.py` — `nonlocal_velocity_correction` and the
+  `gradient_and_momenta` injection gate.
+- `src/PAOFLOW/hamiltonian/do_gradient.py`, `do_momentum.py` — orthonormality
+  assumption that the aug term breaks.
