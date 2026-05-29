@@ -73,12 +73,12 @@ $V_{\mathrm{NL}}=\sum_{ij}|\beta_i\rangle D_{ij}\langle\beta_j|$ this is
 
 $$
 \Delta p_{\mu\nu,\alpha}(\mathbf{k})
-   = \frac{m}{i\hbar} \sum_{ij} D_{ij}\!\left[
-       \langle\beta_i|\varphi_{\mu,\mathbf{k}}\rangle\,
-       \langle r_\alpha \beta_j|\varphi_{\nu,\mathbf{k}}\rangle^{*}
-     - \langle r_\alpha \beta_i|\varphi_{\mu,\mathbf{k}}\rangle\,
-       \langle\beta_j|\varphi_{\nu,\mathbf{k}}\rangle^{*}
-     \right]
+= \frac{m}{i\hbar} \sum_{ij} D_{ij}\left[
+\langle\beta_i|\varphi_{\mu,\mathbf{k}}\rangle
+\langle r_\alpha \beta_j|\varphi_{\nu,\mathbf{k}}\rangle^{*}
+- \langle r_\alpha \beta_i|\varphi_{\mu,\mathbf{k}}\rangle
+\langle\beta_j|\varphi_{\nu,\mathbf{k}}\rangle^{*}
+\right]
 $$
 
 ## Scope
