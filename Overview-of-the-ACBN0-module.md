@@ -413,3 +413,36 @@ The mixing knob is essential when V is small and oscillatory; `mixing=0.5` is a 
 | `data_v.pkl` | `run_eacbn0_V` per pair | `eACBN0_Hartree.intersite_energy` (subprocess) | `{gauss_I, gauss_J, P_II_*, P_JJ_*, P_IJ_*, P_JI_*}`. |
 | `tmp_v.pkl` | `eACBN0_Hartree.intersite_energy` | `run_eacbn0_V` | `{'num': complex}`. |
 | `{orb}_UJ.txt` | `run_acbn0` | (user-readable log) | `U, J, U_eff` per Hubbard orbital. |
+
+**Short answer:** mathematically and operationally yes; *physically*, ACBN0 is well-suited to **FM insulators and half-metals**, less so to **itinerant FM metals**, and you should be cautious near a **Stoner instability**.
+
+Here's the physics reasoning, by regime:
+
+### 1. What ACBN0 actually computes (and what it doesn't)
+ACBN0 takes the *bare* four-centre Coulomb integrals on the PAO Hubbard orbitals and "screens" them only through the Mulliken renormalisation weight $N_w$ that measures how much of the occupied subspace lives on those orbitals (Agapito, PRX 5, 011006 (2015), Eqs. 4–5). It does **not** include the dynamical/metallic screening that cRPA puts in by construction. The validity domain of ACBN0 therefore mirrors that of cRPA's "static, local" limit:
+
+| Regime | Physics | ACBN0 verdict |
+|---|---|---|
+| AFM/PM Mott or charge-transfer insulator | localized $d$/$f$, on-site screening dominated by the manifold | **Appropriate** — original validation domain (NiO, MnO, TiO$_2$, ZnO …). |
+| FM insulator / half-metal (CrI$_3$, CrBr$_3$, Cr$_2$Ge$_2$Te$_6$, LaMnO$_3$, EuO …) | same local screening physics as AFM insulators, just with parallel-spin moments | **Appropriate** — published eACBN0 results on 2D magnets reproduce ordering and gaps reasonably. |
+| Itinerant FM metal (bcc Fe, fcc Co, fcc Ni) | strong $sd/sp$–$d$ hybridisation, **non-local metallic screening** of $U$ | **Use with caution.** ACBN0 typically yields $U \sim 4\text{–}6\,\mathrm{eV}$ on the 3$d$ shell, whereas cRPA gives $\sim 1\text{–}3\,\mathrm{eV}$ because of efficient itinerant screening that ACBN0 cannot see. Moments and ground-state ordering usually come out right, but $d$-band widths/exchange splittings are over-corrected. |
+| Stoner ferromagnet near instability (ZrZn$_2$, Pd-doped systems, weak itinerant magnets) | magnetism *driven* by the on-site Coulomb itself | **Risky.** Self-consistency in $U$ feeds back into the very Stoner criterion you are trying to evaluate — you can iterate into a spurious magnetic state, or oscillate between phases. |
+| Hund's metals (Sr$_2$RuO$_4$, FeSe, FeAs-based) | the relevant scale is **$J$**, not $U$ | ACBN0 returns both. Use $J$ separately and treat $U_\mathrm{eff} = U - J$ critically; the scheme reproduces Hund's $J$ correctly, but you may want a Hund's-only DFT+U+J variant for the Hamiltonian. |
+
+### 2. Why the up/dn asymmetry of FM is not a problem
+The ACBN0 numerator already mixes the four spin pairings $\alpha\alpha,\beta\beta,\alpha\beta,\beta\alpha$ symmetrically; the denominator $\sum_{i\neq j} n_i^\sigma n_j^{\sigma'}$ uses per-site, per-spin occupations directly. Nothing in the derivation requires $n^\uparrow = n^\downarrow$ on the same site (as it would be for PM) or on the same sublattice pair (as for collinear AFM with full sublattice symmetry). The "saturation" limits of the formula are healthy:
+- if a $d$-shell is half-filled and fully polarised ($n^\uparrow = 5$, $n^\downarrow = 0$), $N_{aa}$ and $N_{ab}$ remain well defined and the resulting $U$ is the bare on-site Coulomb of the half-occupied manifold — physically reasonable.
+- the $(m,n)=(k,l)$ exclusion in the $J$ sum (Agapito Eq. 11) is what prevents $U_\mathrm{eff}=U-J$ from collapsing in the high-spin FM case.
+
+### 3. Double-counting with the XC functional
+This is the subtler issue and it is **identical in FM and AFM**: ACBN0 computes the Hund's $J$ from bare integrals on the same orbitals that LSDA already polarises via its exchange. The standard DFT+U "around mean field" / "fully localized limit" double-counting subtracts a mean-field $J$, which is consistent with what ACBN0 returns. For FM insulators this is well behaved; for FM metals the cancellation is less clean and is one source of the $U$-overestimate above.
+
+### 4. Self-consistency cycle in FM
+Two practical pitfalls — both occur regardless of FM/AFM but tend to bite harder in FM:
+1. **Magnetic-state hysteresis.** The fixed-point of `optimize_hubbard_U` depends on the magnetic occupations from the previous iteration. If your seed `starting_magnetization` accidentally lands in the wrong basin (e.g. low-spin instead of high-spin Mn$^{3+}$), the scheme will lock in self-consistently. Always check the final moments.
+2. **Mixing.** For FM metals or marginally-stable FM cases, use the `mixing` parameter (already exposed in `optimize_hubbard_UV`) at 0.3–0.5 and tighten the convergence threshold; bouncing between two values of $U$ across a magnetic transition is the most common failure mode.
+
+### 5. Bottom line
+- **FM insulator / half-metal**: go ahead, ACBN0 is the right tool and is well-tested in this regime.
+- **FM metal**: the implementation will run cleanly and give sensible-looking numbers, but $U$ is likely an overestimate of what cRPA would give; treat the values as an *upper bound* and validate against the property you care about (moment, exchange splitting, $T_C$ from $J_\mathrm{eff}$).
+- **Stoner-instability / weak-itinerant FM**: don't trust ACBN0 quantitatively; use a fixed $U$ scan instead of self-consistent ACBN0.
