@@ -7,24 +7,43 @@ QE examples shipped with the repository.
 
 ## 1. Summary of the change
 
-`PAOFLOW.projections(configuration=...)` now accepts two string presets
-in addition to the legacy `dict` and `None` forms:
+`PAOFLOW.projections(configuration=...)` now accepts three string
+presets in addition to the legacy `dict` and `None` forms:
 
 | `configuration` | Basis builder | Source of radial functions |
 |---|---|---|
 | `"minimal"` | `build_pswfc_basis_all` | Pseudo-atomic `PP_PSWFC` from each species' UPF (occupied shells only). |
-| `"extended"` | `build_aewfc_basis` | All-electron radial functions from `BASIS/<elem>/*.dat` — UPF valence shells plus a rule-based polarization set. |
+| `"standard"` | `build_aewfc_basis` | AE / pseudo-atom radial functions for the **minimal valence shells only** (no polarization). |
+| `"extended"` | `build_aewfc_basis` | `"standard"` augmented by a rule-based polarization set. |
 | `dict` | `build_aewfc_basis` (if `internal=True` or VASP) else `build_pswfc_basis_all` | Explicit `{element: [shells]}` mapping (legacy). |
 | `None` | as above | Keep whatever is already in `arry['configuration']` (legacy). |
+
+The radial database backing `"standard"` / `"extended"` can come from
+either:
+
+- the legacy hand-curated `BASIS/<elem>/*.dat` distributed with the
+  repo (scalar-relativistic AE radials), **or**
+- a **pseudo-atom basis** generated on the fly from the user's UPFs
+  by [`PAOFLOW.basis_gen`](../src/PAOFLOW/basis_gen/) (also exposed
+  as the `paoflow-genbasis-ps` console script). The pseudo-atom path
+  produces **j-resolved radials** for spin–orbit pseudos and is
+  selected by pointing `basispath=` at the generated directory (e.g.
+  `BASIS_PS/`). See
+  [`basis_generation_from_pseudo.md`](basis_generation_from_pseudo.md)
+  for the algorithm and CLI.
 
 Behavioural contract:
 
 - `"minimal"` reproduces the smooth pseudo basis that QE's `projwfc.x`
   uses by default. Spans the valence well; conduction states are
   under-represented.
-- `"extended"` is a **pure AE** basis with a generous shell set chosen
-  to give Loewdin orthogonalization enough variational freedom for
-  conduction states across all common pseudo families (NC, US, PAW).
+- `"standard"` swaps the minimal pseudo radials for AE/pseudo-atom
+  ones of the same shells — same `nawf`, better conditioning at the
+  edges of the valence.
+- `"extended"` is a **pure AE/pseudo-atom** basis with a generous
+  shell set chosen to give Löwdin orthogonalization enough variational
+  freedom for conduction states across all common pseudo families
+  (NC, US, PAW).
 - Presets override `internal=`. Dict and `None` paths are unchanged.
 
 ### What was removed
@@ -146,19 +165,73 @@ Observations:
   basis-size increase (32 → 44).
 - Relativistic results carry an important caveat — see §4.1.
 
-### 4.1 Spin-orbit pseudos: valence OK, conduction artefacts
+### 4.1 Spin-orbit pseudos: now j-resolved
 
-The AE radials in `BASIS/<elem>/*.dat` are **scalar-relativistic** — a
-single radial per `nL` shell. For an `l ≥ 1` SO channel, a fully-
-relativistic pseudo splits into two physically distinct radials
-(`j = l ± 1/2`). The `dftSO` branch of
-[`build_aewfc_basis`](../src/PAOFLOW/defs/do_atwfc_proj.py#L331)
-currently fakes the doublet by **duplicating the same scalar radial**
-for both `j` values; only the angular bookkeeping (`jchia`,
-`assign_jm`) is genuine. The two `|j, m_j⟩` projectors built from
-identical radials are therefore linearly dependent in the radial part,
-so the Loewdin-orthogonalised subspace is rank-deficient wherever both
-j-components matter (typically the upper conduction window).
+The original `BASIS/<elem>/*.dat` files distributed with the repo are
+**scalar-relativistic** — one radial per `nL` shell. For an `l ≥ 1`
+SO channel the `dftSO` branch of
+[`build_aewfc_basis`](../src/PAOFLOW/projection/do_atwfc_proj.py)
+used to fake the doublet by **duplicating the same scalar radial** for
+both `j = l ± 1/2` values. The two `|j, m_j⟩` projectors were then
+linearly dependent in the radial part, so the Löwdin-orthogonalised
+subspace was rank-deficient in the upper conduction window (artefact
+bands near +7 eV for Fe, +12 eV for Pt; see
+`bands_extended_Fe_PSL_REL.png` and `bands_extended_Pt_PSL_REL.png`).
+
+**Status: fixed.** The new pseudo-atom solver in
+[`PAOFLOW.basis_gen`](../src/PAOFLOW/basis_gen/) integrates the
+radial Schrödinger equation in a confining box using the
+pseudopotential's local + nonlocal (KB) channels and a frozen
+all-electron density (Hartree + LDA-PW92 XC). For a fully-relativistic
+UPF it produces *distinct* radials for `j = l − 1/2` and `j = l + 1/2`
+on each `l ≥ 1` shell, written as
+`BASIS_PS/<elem>/<shell>_j{2J}.dat`.
+[`build_aewfc_basis`](../src/PAOFLOW/projection/do_atwfc_proj.py)
+picks them up automatically through `_resolve_ae_shell_files`: when
+both j-files exist they populate the two `|j, m_j⟩` blocks with
+physically distinct radials. Backward compatibility with the legacy
+scalar `BASIS/` tree is preserved — if no `_j*` files are present, the
+scalar radial is duplicated as before.
+
+Fresh end-to-end runs against the same Pt SO pseudo
+(`Pt_ONCV_PBE_fr.upf`, example16/Pt_REL/), generating `BASIS_PS/` on
+the fly:
+
+| preset   | `nawf` | Pn>0.95 (scalar `BASIS/`) | Pn>0.95 (j-resolved `BASIS_PS/`) |
+|----------|-------:|--------------------------:|---------------------------------:|
+| minimal  | 20     | 18                        | 18                               |
+| standard | 38     | 14                        | **20**                           |
+| extended | 62     | 24                        | **26**                           |
+
+And for Si ONCV (scalar-relativistic, sanity check):
+
+| preset   | `nawf` | Pn>0.95 (`BASIS/`) | Pn>0.95 (`BASIS_PS/`) |
+|----------|-------:|-------------------:|----------------------:|
+| minimal  |  8     |  4                 |  4                    |
+| standard | 26     | 10                 | **12**                |
+| extended | 44     | 18                 | 18                    |
+
+`nawf` is identical (basis layout preserved); projectability matches
+or improves, with the largest gains where j-resolved radials matter.
+The artefact bands in the SO conduction window are gone:
+
+#### Pt (SO) — j-resolved pseudo-atom basis (`BASIS_PS/`)
+![Pt ONCV SO bands with BASIS_PS](basis_presets_assets/bands_basis_ps_Pt_ONCV_REL.png)
+
+#### Si ONCV — pseudo-atom basis (`BASIS_PS/`)
+![Si ONCV bands with BASIS_PS](basis_presets_assets/bands_basis_ps_Si_ONCV.png)
+
+See [`examples/qe_examples/example16/`](../examples/qe_examples/example16/)
+for the self-contained driver: each `main.py` calls
+`PAOFLOW.basis_gen.generate_basis_for_pseudo` on first run to
+produce the local `BASIS_PS/` tree, then runs all three presets.
+
+### 4.2 Legacy SO results (scalar `BASIS/`) — historical reference
+
+The analysis below was produced against the original scalar AE radials
+in `BASIS/<elem>/`. It documents the artefact-band behaviour that
+motivated the j-resolved pseudo-atom path described in §4.1, and is
+retained here for reference.
 
 Empirically (Fe_PSL_REL, Pt_PSL_REL plots below):
 
@@ -244,23 +317,15 @@ workspace location.
 
 ## 6. Open follow-ups
 
-- **j-resolved AE radials** for SO pseudos. Two viable paths:
-  (a) ship `nL-12.dat` / `nL+12.dat` files in `BASIS/<elem>/` and teach
-  `build_aewfc_basis` to load both; (b) keep scalar AE radials but
-  apply an explicit SO correction at the projector level using SO
-  matrix elements between AE radials. Either fix is needed before
-  `extended` can be trusted for conduction-band properties on SO
-  pseudos.
+- ~~**j-resolved AE radials** for SO pseudos.~~ **Done** — see §4.1
+  and [`basis_generation_from_pseudo.md`](basis_generation_from_pseudo.md).
+  Implemented as path (a): pseudo-atom solver writes
+  `BASIS_PS/<elem>/<shell>_j{2J}.dat`; `build_aewfc_basis` consumes
+  them via `_resolve_ae_shell_files`.
 - **Remaining SO examples** (07, 08, 09, 11, 14): add to the harness
-  once the j-resolved path lands.
+  with `BASIS_PS/` regenerated from each pseudo.
 - **Mixed pseudo+AE scheme** (`build_mixed_basis`): keep dormant; needs
   AE → pseudo pseudization before it can produce well-conditioned
   overlaps. Track separately if pursued.
-<img width="1200" height="825" alt="bands_extended_Al_FHI" src="https://github.com/user-attachments/assets/cd6f691c-7037-4372-980e-8e664ba10b97" />
-<img width="1200" height="825" alt="bands_extended_AlP_FHI" src="https://github.com/user-attachments/assets/4610f419-9c7c-460e-b4e0-918148b80a72" />
-<img width="1200" height="825" alt="bands_extended_Fe_PSL_REL" src="https://github.com/user-attachments/assets/90708a69-b4e3-4304-a211-01e4feb6c2b7" />
-<img width="1200" height="825" alt="bands_extended_GaAs_PSL_PAW" src="https://github.com/user-attachments/assets/0f3012c4-88c4-498d-a28b-84c65a140e37" />
-<img width="1200" height="825" alt="bands_extended_Pt_PSL_REL" src="https://github.com/user-attachments/assets/5f6935c1-9ce3-464d-a006-b5d6a716b104" />
-<img width="1200" height="825" alt="bands_extended_Pt_PSL_US" src="https://github.com/user-attachments/assets/5135e81f-453c-475d-a9b1-9c361e722df5" />
-<img width="1200" height="825" alt="bands_extended_Si_ONCV" src="https://github.com/user-attachments/assets/e862fc8d-084c-42ca-a3c6-3dbfb904d430" />
-<img width="1200" height="825" alt="bands_extended_Si_TM" src="https://github.com/user-attachments/assets/a0c23dbc-ea3c-431c-a2c9-93ddabb38d07" />
+<img width="1200" height="825" alt="bands_basis_ps_Pt_ONCV_REL" src="https://github.com/user-attachments/assets/928ab46e-155e-4e02-bf7c-cfa5d3e7071f" />
+<img width="1200" height="825" alt="bands_basis_ps_Si_ONCV_REL" src="https://github.com/user-attachments/assets/7e13f22e-52ff-43b8-a477-35709f3592ff" />
