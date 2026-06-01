@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/marcobn/PAOFLOW/master/src/PAOFLOW/utils/paoflow_header.svg" alt="PAOFLOW" width="100%"/>
+  <img src="https://github.com/marcobn/PAOFLOW/blob/develop-marco/src/PAOFLOW/utils/paoflow_header.svg" alt="PAOFLOW" width="100%"/>
 </p>
 
 <p align="center">
