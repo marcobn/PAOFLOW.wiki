@@ -17,6 +17,16 @@ presets in addition to the legacy `dict` and `None` forms:
 | `"extended"` | `build_aewfc_basis` | `"standard"` augmented by a rule-based polarization set. |
 | `dict` | `build_aewfc_basis` (if `internal=True` or VASP) else `build_pswfc_basis_all` | Explicit `{element: [shells]}` mapping (legacy). |
 | `None` | as above | Keep whatever is already in `arry['configuration']` (legacy). |
+<img width="1200" height="825" alt="bands_basis_ps_Pt_ONCV_REL" src="https://github.com/user-attachments/assets/20838f1a-b35e-4a5f-8914-7b1e45255d5b" />
+<img width="1200" height="825" alt="bands_basis_ps_Si_ONCV" src="https://github.com/user-attachments/assets/f0792088-cbe8-4522-ab6c-61d581bffe7c" />
+<img width="1200" height="825" alt="bands_extended_Al_FHI" src="https://github.com/user-attachments/assets/8edbacf4-fbd2-4cc5-8abe-1693843cebe6" />
+<img width="1200" height="825" alt="bands_extended_AlP_FHI" src="https://github.com/user-attachments/assets/55a1b103-e516-45c7-ab24-74ee32a85a03" />
+<img width="1200" height="825" alt="bands_extended_Fe_PSL_REL" src="https://github.com/user-attachments/assets/2ab22f8e-bc0c-4ca9-8087-9f0e7328144b" />
+<img width="1200" height="825" alt="bands_extended_GaAs_PSL_PAW" src="https://github.com/user-attachments/assets/e1a391fe-cc81-4927-b658-f7e0613b6f18" />
+<img width="1200" height="825" alt="bands_extended_Pt_PSL_REL" src="https://github.com/user-attachments/assets/4f8f115e-1697-4514-b7a2-a38e868a5b27" />
+<img width="1200" height="825" alt="bands_extended_Pt_PSL_US" src="https://github.com/user-attachments/assets/36a9ff18-bf3b-4989-8bd3-b0f611fbcc48" />
+<img width="1200" height="825" alt="bands_extended_Si_ONCV" src="https://github.com/user-attachments/assets/ae6fb240-88bb-491d-b2e8-46e9d59b8acc" />
+<img width="1200" height="825" alt="bands_extended_Si_TM" src="https://github.com/user-attachments/assets/e48d950c-8fd8-4812-b058-dc9a84c9ac51" />
 
 The radial database backing `"standard"` / `"extended"` can come from
 either:
