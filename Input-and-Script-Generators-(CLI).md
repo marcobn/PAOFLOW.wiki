@@ -15,10 +15,14 @@ as console commands:
    companion **plotting script** (`plot.py`) that visualizes exactly the
    properties you selected.
 
-Both generators use only the Python standard library (`urllib`, `json`,
-`argparse`, `glob`, `os`, `re`, `math`); the *generated* PAOFLOW scripts of
-course require a working PAOFLOW installation. The generators emit static,
-heavily-commented scripts that are easy to inspect and tweak afterwards.
+Both generators are otherwise dependency-light, using mostly the Python
+standard library (`urllib`, `json`, `argparse`, `glob`, `os`, `re`, `math`).
+The only exception is `paoflow-gen-qe`'s automatic `ibrav` detection, which
+relies on NumPy through `PAOFLOW.inputs.lattice_format` (already a PAOFLOW
+dependency); with `--ibrav 0` even that path is pure standard library. The
+*generated* PAOFLOW scripts of course require a working PAOFLOW installation.
+The generators emit static, heavily-commented scripts that are easy to inspect
+and tweak afterwards.
 
 The code lives in the `PAOFLOW.gen` subpackage
 (`src/PAOFLOW/gen/aflow_qe.py` and `src/PAOFLOW/gen/paoflow_driver.py`) and is
@@ -66,11 +70,17 @@ Material-page URLs and bare AUID tokens are resolved to their underlying
 | `-o`, `--out` | stdout | Output file path |
 | `--degauss` | `0.05` | Smearing width (Ry) for metallic systems |
 | `--nbnd` | *(auto)* | Override the automatically computed number of bands |
+| `--ibrav` | `auto` | Lattice mode: `auto` detects the QE `ibrav` + `celldm`; `0` always writes explicit `CELL_PARAMETERS` |
+| `--symprec` | `1e-4` | Symmetry tolerance (Bohr) for the `ibrav` detection |
 
 ### What it does
 
-- **Structure** — downloads `CONTCAR.relax.qe` and emits an `ibrav=0` cell with
-  explicit `CELL_PARAMETERS` and `ATOMIC_POSITIONS`.
+- **Structure** — downloads `CONTCAR.relax.qe` and, by default (`--ibrav auto`),
+  detects the matching Quantum ESPRESSO `ibrav` and `celldm` for the cell,
+  emitting a compact symmetric input. When the lattice cannot be classified it
+  falls back to an `ibrav=0` cell with explicit `CELL_PARAMETERS`. Pass
+  `--ibrav 0` to force the explicit-cell output (see
+  [Automatic `ibrav` detection](#automatic-ibrav-detection) below).
 - **Cutoffs** — reads recommended wavefunction cutoffs from a bundled
   `reference.json` (converted from Hartree to Rydberg).
 - **Masses** — looks up atomic masses from a bundled periodic-table table.
@@ -103,7 +113,74 @@ paoflow-gen-qe aflow:0a66d228d896a855 \
 For the bismuth example above this yields `nbnd = 37`; adding `--soc` doubles the
 orbital count to `nbnd = 74`.
 
+### Automatic `ibrav` detection
+
+By default (`--ibrav auto`) the generator classifies the Bravais lattice of the
+downloaded structure and writes a native Quantum ESPRESSO `ibrav` + `celldm`
+input instead of a generic `ibrav=0` cell. This produces cleaner inputs and lets
+QE regenerate the conventional/primitive cell with full symmetry.
+
+How it works:
+
+- The `CONTCAR.relax.qe` cell (in Å or Bohr) is converted to lattice vectors and
+  passed to `qe_ibrav_from_lattice` in `PAOFLOW.inputs.lattice_format`, together
+  with AFLOW's pre-computed symmetry hints (`Bravais_lattice_relax` and the space
+  group `sg`/`spacegroup_relax`) to disambiguate centred lattices.
+- The detector returns the `ibrav`, the `celldm` slots QE reads for that `ibrav`,
+  and an integer cell map `M` relating the input cell to the QE convention.
+- `ATOMIC_POSITIONS` are rewritten in `crystal` coordinates of the QE cell via
+  `f_qe = f_in · M⁻¹`, and the `CELL_PARAMETERS` card is dropped. Only the
+  `celldm(i)` entries meaningful for the detected `ibrav` are emitted (e.g.
+  `celldm(1)` for cubic, `celldm(1,3)` for hexagonal).
+- Each fractional coordinate is wrapped into the **minimum-image** range
+  `[-0.5, 0.5)` rather than `[0, 1)`. This keeps bonded atoms inside the home
+  unit cell — e.g. the primitive-cell Si basis atom is written as
+  `-0.25 -0.25 -0.25` instead of the equivalent `0.75 0.75 0.75`. The two are
+  identical for an ordinary scf run, but a later **U + V (eACBN0)** calculation
+  needs the bonded neighbour to sit in the home cell so its intersite-V
+  neighbour search can find it.
+- All 20 supported `ibrav` values are covered (cubic `1,2,3`; hexagonal `4`;
+  trigonal `5`; tetragonal `6,7`; orthorhombic `8,9,-9,91,10,11`; monoclinic
+  `12,-12,13,-13`; triclinic `14`).
+
+The detection is intentionally conservative — it **never emits a wrong cell
+silently**. It falls back to the explicit `ibrav=0` path whenever:
+
+- the cell unit is something other than `angstrom`/`bohr` (e.g. `alat`);
+- the lattice does not match any `ibrav` within `--symprec`;
+- the atom positions cannot be remapped (unsupported position units).
+
+`--symprec` (default `1e-4`) controls the tolerance of the lattice match; loosen
+it for noisy/relaxed cells. `--ibrav 0` disables detection entirely and restores
+the original behaviour (explicit `CELL_PARAMETERS` copied verbatim).
+
+> **Note:** `-p/--pseudo-dir` must point at the **folder** containing the UPF
+> files (plus `PeriodicTableJSON.json` and `reference.json`), not at an
+> individual `.upf` file.
+
+### Suggested intersite-V cutoff
+
+To help set up a later **U + V (eACBN0)** run, the generator also computes a
+recommended intersite-neighbour cutoff directly from the structure and prints it
+both to `stderr` and as a comment block at the top of the generated input:
+
+```text
+! Suggested eACBN0 intersite V cutoff: 3.10 Angstrom
+!   nearest-neighbour distance: 2.35 Angstrom
+!   covers the first neighbour shell; use as V_CUTOFF /
+!   set_intersite_pairs(cutoff=...) in the PAOFLOW U+V driver.
+```
+
+The value is obtained by enumerating periodic-image distances between all atoms,
+collapsing them into neighbour shells, and placing the cutoff **midway between
+the first and second shells** so the intersite-V search captures exactly the
+nearest-neighbour bonds. Feed it to `V_CUTOFF` in the generated `paoflow-gen`
+driver (or directly to `eACBN0.set_intersite_pairs(cutoff=…)`); the value is in
+Ångström, matching that API. The leading `!` lines are QE comments and are
+ignored by `pw.x`.
+
 ---
+
 
 ## 2. `paoflow-gen` — PAOFLOW driver and plot generator
 
