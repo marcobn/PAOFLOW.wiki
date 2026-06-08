@@ -206,12 +206,3 @@ When an integration test fails:
    - regenerating references
    - slightly adjusting the tolerance
 
----
-
-## Summary
-
-When PAOFLOW integration tests fail, the first thing developers should do is inspect the generated plots.
-
-If the plots show a true change in behavior, treat it as a regression or update the reference assets intentionally.
-
-If the plots show only small machine-dependent numerical differences, it may be appropriate to slightly relax the threshold used by the relevant integration suite. That threshold is currently controlled in the test entrypoint used by CI, not in a standalone workflow variable.
