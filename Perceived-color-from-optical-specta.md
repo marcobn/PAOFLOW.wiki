@@ -19,14 +19,7 @@ dielectric function $\varepsilon(\omega)=\varepsilon_1+i\varepsilon_2$, from
 which the complex refractive index $\tilde n = n + i\kappa$ and the
 normal-incidence reflectivity follow:
 
-$$
-n = \sqrt{\tfrac{1}{2}\big(|\varepsilon| + \varepsilon_1\big)}, \qquad
-\kappa = \sqrt{\tfrac{1}{2}\big(|\varepsilon| - \varepsilon_1\big)},
-$$
-
-$$
-R(\omega) = \frac{(n-1)^2 + \kappa^2}{(n+1)^2 + \kappa^2}.
-$$
+$$ n = \sqrt{\tfrac{1}{2}\big(|\varepsilon| + \varepsilon_1\big)}, \qquad \kappa = \sqrt{\tfrac{1}{2}\big(|\varepsilon| - \varepsilon_1\big)}, \qquad R(\omega) = \frac{(n-1)^2 + \kappa^2}{(n+1)^2 + \kappa^2}. $$
 
 This $R(\omega)$ (written to `refl_*.dat`, energy in eV vs. $R\in[0,1]$) is the
 input to the color pipeline. Reflectance color is the appropriate model for
@@ -39,10 +32,7 @@ neutral.
 
 The conversion follows the standard CIE → sRGB chain:
 
-$$
-R(\lambda)\ \times\ \text{illuminant}\ \longrightarrow\ \text{CIE XYZ}
-\ \longrightarrow\ \text{linear sRGB}\ \longrightarrow\ \text{gamma sRGB}.
-$$
+$$ R(\lambda)\ \times\ \text{illuminant}\ \longrightarrow\ \text{CIE XYZ}\ \longrightarrow\ \text{linear sRGB}\ \longrightarrow\ \text{gamma sRGB}. $$
 
 ```mermaid
 flowchart LR
@@ -59,9 +49,7 @@ flowchart LR
 The reflectivity is sampled on a photon-energy grid in eV. Wavelengths in
 nanometers follow from
 
-$$
-\lambda\,[\text{nm}] = \frac{1239.84198}{E\,[\text{eV}]}.
-$$
+$$ \lambda\,[\text{nm}] = \frac{1239.84198}{E\,[\text{eV}]}. $$
 
 The visible band $380$–$780$ nm corresponds to roughly $1.59$–$3.26$ eV. The
 spectrum is resampled onto a uniform $5$ nm wavelength grid by linear
@@ -74,17 +62,11 @@ functions** (CMFs) $\bar x(\lambda),\bar y(\lambda),\bar z(\lambda)$. Under an
 illuminant with relative spectral power distribution $S(\lambda)$, a reflectance
 $R(\lambda)$ produces the tristimulus values
 
-$$
-X = \frac{1}{N}\int R(\lambda)\,S(\lambda)\,\bar x(\lambda)\,d\lambda, \quad
-Y = \frac{1}{N}\int R(\lambda)\,S(\lambda)\,\bar y(\lambda)\,d\lambda, \quad
-Z = \frac{1}{N}\int R(\lambda)\,S(\lambda)\,\bar z(\lambda)\,d\lambda,
-$$
+$$ X = \frac{1}{N}\int R(\lambda)\,S(\lambda)\,\bar x(\lambda)\,d\lambda, \quad Y = \frac{1}{N}\int R(\lambda)\,S(\lambda)\,\bar y(\lambda)\,d\lambda, \quad Z = \frac{1}{N}\int R(\lambda)\,S(\lambda)\,\bar z(\lambda)\,d\lambda, $$
 
 with the normalization
 
-$$
-N = \int S(\lambda)\,\bar y(\lambda)\,d\lambda,
-$$
+$$ N = \int S(\lambda)\,\bar y(\lambda)\,d\lambda, $$
 
 so that a perfect reflector ($R\equiv 1$) yields $Y=1$. Integrals are evaluated
 by the trapezoidal rule on the $5$ nm grid.
@@ -95,21 +77,15 @@ To stay dependency-free (no tabulated data files), the CMFs use the compact
 **multi-lobe Gaussian fit** of Wyman, Sloan & Shirley (2013). Each lobe is an
 asymmetric Gaussian
 
-$$
-g(\lambda;\mu,\sigma_1,\sigma_2) =
-\exp\!\Big[-\tfrac{1}{2}\big((\lambda-\mu)/\sigma\big)^2\Big],\qquad
-\sigma = \begin{cases}\sigma_1 & \lambda<\mu\\ \sigma_2 & \lambda\ge\mu\end{cases}
-$$
+$$ g(\lambda;\mu,\sigma_1,\sigma_2) = \exp\!\Big[-\tfrac{1}{2}\big((\lambda-\mu)/\sigma\big)^2\Big], \quad \sigma = \sigma_1\ \text{if}\ \lambda<\mu,\ \ \sigma=\sigma_2\ \text{if}\ \lambda\ge\mu $$
 
 and
 
-$$
-\begin{aligned}
-\bar x(\lambda) &= 1.056\,g(599.8,37.9,31.0) + 0.362\,g(442.0,16.0,26.7) - 0.065\,g(501.1,20.4,26.2),\\
-\bar y(\lambda) &= 0.821\,g(568.8,46.9,40.5) + 0.286\,g(530.9,16.3,31.1),\\
-\bar z(\lambda) &= 1.217\,g(437.0,11.8,36.0) + 0.681\,g(459.0,26.0,13.8).
-\end{aligned}
-$$
+$$ \bar x(\lambda) = 1.056\,g(599.8,37.9,31.0) + 0.362\,g(442.0,16.0,26.7) - 0.065\,g(501.1,20.4,26.2) $$
+
+$$ \bar y(\lambda) = 0.821\,g(568.8,46.9,40.5) + 0.286\,g(530.9,16.3,31.1) $$
+
+$$ \bar z(\lambda) = 1.217\,g(437.0,11.8,36.0) + 0.681\,g(459.0,26.0,13.8) $$
 
 (arguments $\mu,\sigma_1,\sigma_2$ in nm). This reproduces the tabulated CMFs to
 within a few percent — far below the precision needed for a perceptual swatch.
@@ -136,10 +112,7 @@ tristimulus values are **adapted to the illuminant's own white point**. With
 $(X_w,Y_w,Z_w)$ the tristimulus of a perfect reflector ($R\equiv1$) under the
 chosen illuminant, the adapted values are
 
-$$
-(X',Y',Z') = \Big(\tfrac{X}{X_w},\tfrac{Y}{Y_w},\tfrac{Z}{Z_w}\Big)\cdot
-(X_{D65},Y_{D65},Z_{D65}),
-$$
+$$ (X',Y',Z') = \Big(\tfrac{X}{X_w},\tfrac{Y}{Y_w},\tfrac{Z}{Z_w}\Big)\cdot (X_{D65},Y_{D65},Z_{D65}), $$
 
 with the sRGB reference white $(X_{D65},Y_{D65},Z_{D65})=(0.95047,1,1.08883)$.
 This guarantees that a white/flat reflector maps to neutral white and a flat
@@ -149,28 +122,13 @@ gray maps to neutral gray, independent of the illuminant.
 
 Adapted XYZ are converted to linear sRGB with the IEC 61966-2-1 (D65) matrix
 
-$$
-\begin{pmatrix}R_\text{lin}\\G_\text{lin}\\B_\text{lin}\end{pmatrix}
-=
-\begin{pmatrix}
-\phantom{-}3.2406 & -1.5372 & -0.4986\\
--0.9689 & \phantom{-}1.8758 & \phantom{-}0.0415\\
-\phantom{-}0.0557 & -0.2040 & \phantom{-}1.0570
-\end{pmatrix}
-\begin{pmatrix}X'\\Y'\\Z'\end{pmatrix}.
-$$
+$$ \begin{pmatrix} R_\text{lin}\\ G_\text{lin}\\ B_\text{lin} \end{pmatrix} = \begin{pmatrix} 3.2406 & -1.5372 & -0.4986\\ -0.9689 & 1.8758 & 0.0415\\ 0.0557 & -0.2040 & 1.0570 \end{pmatrix} \begin{pmatrix} X'\\ Y'\\ Z' \end{pmatrix}. $$
 
 Out-of-gamut negative components are clipped to zero; if the brightest channel
 exceeds 1 the triple is scaled down to preserve hue. Finally the sRGB gamma
 transfer is applied,
 
-$$
-c_\text{sRGB} =
-\begin{cases}
-12.92\,c & c \le 0.0031308,\\
-1.055\,c^{1/2.4} - 0.055 & c > 0.0031308,
-\end{cases}
-$$
+$$ c_\text{sRGB} = 12.92\,c \ \ \text{if}\ c \le 0.0031308, \qquad c_\text{sRGB} = 1.055\,c^{1/2.4} - 0.055 \ \ \text{if}\ c > 0.0031308, $$
 
 and the result is scaled to 8-bit `[0,255]` integers and a `#rrggbb` hex string.
 
