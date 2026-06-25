@@ -265,3 +265,96 @@ gold such as `#f5d8a2`, consistent with expectation.
   **2**(2), 1 (2013).
 - IEC 61966-2-1:1999, *Multimedia systems and equipment — Colour measurement and
   management — Part 2-1: Colour management — Default RGB colour space — sRGB*.
+
+---
+
+## 9. Conveying "shininess" (gloss) — design notes for future work
+
+A recurring question is whether the **shininess** of a material can be added to
+the color output. The short answer: the *specular* part is derivable from the
+existing optical constants, but **perceptual gloss cannot be encoded in a flat
+color swatch**, and *true* gloss is partly beyond the bulk dielectric function.
+This section records the reasoning so the trade-offs do not have to be
+rediscovered.
+
+### 9.1 What "shininess" actually is
+
+Perceived shininess combines two physically distinct ingredients:
+
+1. **Specular reflectance strength and spectral tint** — how much light is
+   mirror-reflected and what color that reflection has. This *is* fully
+   contained in the bulk optical constants already computed ($R(\omega)$,
+   $n$, $\kappa$).
+2. **Surface microgeometry (roughness / BRDF)** — how *tightly* the reflection
+   is concentrated into the specular lobe versus scattered diffusely. A polished
+   versus a matte sample of the *same* material differ *only* here. This is
+   **not** in the bulk dielectric function: the DFT calculation assumes an ideal
+   flat surface, so it implicitly always describes a perfect mirror.
+
+So a computed "gloss number" (gloss units, lobe width) is out of scope, but a
+defensible "how mirror-like and how bright/tinted the reflection is" *is*
+available from existing data.
+
+### 9.2 Quantities that *are* derivable from current spectra
+
+- **Luminous specular reflectance** $Y_R \in [0,1]$ — the CIE $\bar y$-weighted,
+  illuminant-weighted reflectance, i.e. the photometric brightness of the mirror
+  reflection. $Y_R \approx 0.04$ for glass, $\approx 0.9$ for polished metal.
+
+  $$ Y_R = \frac{\int \bar y(\lambda)\,S(\lambda)\,R(\lambda)\,d\lambda}{\int \bar y(\lambda)\,S(\lambda)\,d\lambda} $$
+
+- **Metallic vs. dielectric character** — a heuristic from the visible-window
+  means of $n$ and $\kappa$ (metallic when $\bar\kappa \gtrsim \bar n$, i.e.
+  absorption-dominated), or equivalently the free-carrier/Drude weight.
+- **Specular-highlight tint** — the color of the highlight itself, already
+  produced by the existing $R(\omega)\rightarrow$ sRGB pipeline (white for
+  dielectrics, gold/copper-tinted for metals).
+
+These reuse the CMF and illuminant machinery in `graphics/color.py` and could be
+added as scalars printed alongside the swatch — **not** baked into the swatch
+fill.
+
+### 9.3 Why a flat swatch cannot show gloss
+
+A uniform RGB patch has already collapsed all directional information into a
+single diffuse-looking color. Gloss is *not* a color: it is how incident light
+is redistributed by the surface. Conveying it visually therefore requires
+**shading with an implied light source and geometry**, which a flat fill does
+not have.
+
+### 9.4 Ways to actually depict shininess (illustrative, not computed)
+
+Listed from most faithful to cheapest. All require an **assumed** light position
+and roughness, so they illustrate rather than measure gloss.
+
+1. **Shaded sphere (preferred).** Render a sphere of the body color lit by one
+   light, using $Y_R$ / the metallic flag to set the specular-highlight size and
+   intensity. A tight bright highlight on a darker body reads as "shiny metal";
+   no highlight reads as "matte." This is how material-editor swatches convey
+   gloss and is the recommended future enhancement. It would be a self-contained
+   addition to `plot_color_swatch` taking the color plus a gloss scalar
+   (e.g. a Phong/Blinn–Phong or Cook–Torrance/GGX highlight, with roughness as an
+   external input and the Fresnel term supplied by $R(\theta,\omega)$ from
+   [`directional_reflectivity`](https://github.com/marcobn/PAOFLOW)).
+2. **Gradient + highlight strip.** A vertical luminance gradient of the body
+   color with a bright specular band whose width/intensity scales with $Y_R$.
+   Conveys gloss without a full 3D render.
+3. **Environment reflection.** Tint a small synthetic environment (e.g. a horizon
+   gradient) by $R(\omega)$ and composite it onto the shape. Most "real"-looking
+   for metals, but the most work and the most assumptions.
+
+### 9.5 What stays out of reach
+
+Anything requiring a **surface-roughness model or a measured/assumed BRDF**:
+gloss units (e.g. ASTM D523 60° gloss), specular-lobe width, haze, orange-peel.
+The standard route for a rendered look is a Cook–Torrance/GGX microfacet model
+that takes the Fresnel $R(\theta,\omega)$ as its $F$ term plus an *external*
+roughness parameter — the roughness is an input, not a PAOFLOW-computed quantity.
+
+### 9.6 Recommendation
+
+Keep reporting the honest, computed quantity — the **body color** — optionally
+augmented with $Y_R$ and the metallic/dielectric character as **printed
+numbers**. If a visual gloss cue is later desired, implement the **shaded-sphere**
+swatch (9.4.1) as an opt-in rendering mode, clearly documented as illustrative
+(assumed light + roughness), not a computed gloss measurement.
