@@ -27,12 +27,13 @@ charges and the LO–TO splitting.
 - [Born charges, ε∞ and the LO–TO splitting](#born-charges-and-the-loto-splitting)
 - [Infrared (IR) spectrum](#infrared-ir-spectrum)
 - [Raman spectrum](#raman-spectrum)
+- [Vibrational dielectric ε(ω) and emissivity](#vibrational-dielectric-εω-and-emissivity)
 - [DFT+U: injecting the HUBBARD card](#dftu-injecting-the-hubbard-card)
 - [Output files](#output-files)
 - [Plotting](#plotting)
 - [Generating a workflow script with `paoflow-gen`](#generating-a-workflow-script-with-paoflow-gen)
 - [API reference](#api-reference)
-- [Worked example: GaAs](#worked-example-gaas)
+- [Worked example: MgO](#worked-example-mgo)
 - [Troubleshooting](#troubleshooting)
 - [Roadmap](#roadmap)
 
@@ -47,13 +48,15 @@ charges and the LO–TO splitting.
 | **S2** | Born effective charges `Z*`, high-frequency dielectric `ε∞`, non-analytical correction (LO–TO) | ✅ Implemented |
 | **S3** | Infrared (IR) spectrum from mode effective charges and zone-centre eigenvectors | ✅ Implemented |
 | **S4** | Non-resonant (Placzek) **and** IPA resonance Raman spectra by finite-difference `∂ε/∂Q` | ✅ Implemented |
-| **S5+** | Phono3py (fc3 / anharmonic), vibrational dielectric, electron–phonon | 🚧 Planned (see [Roadmap](#roadmap)) |
+| **S5** | Vibrational (ionic) dielectric `ε(ω)` (reststrahlen, generalised LST) and the lattice **emissivity** `1 − R` | ✅ Implemented |
+| **S6+** | Phono3py (fc3 / anharmonic), electron–phonon | 🚧 Planned (see [Roadmap](#roadmap)) |
 
 The public entry points currently available are
 [`PAOFLOW.phonons(...)`](#paoflowphonons),
 [`PAOFLOW.born_charges(...)`](#paoflowborn_charges),
-[`PAOFLOW.ir_spectrum(...)`](#paoflowir_spectrum) and
-[`PAOFLOW.raman_spectrum(...)`](#paoflowraman_spectrum) (plus the low-level
+[`PAOFLOW.ir_spectrum(...)`](#paoflowir_spectrum),
+[`PAOFLOW.raman_spectrum(...)`](#paoflowraman_spectrum) and
+[`PAOFLOW.vibrational_dielectric(...)`](#paoflowvibrational_dielectric) (plus the low-level
 [`PAOFLOW.phonon_setup(...)`](#paoflowphonon_setup)).
 
 ---
@@ -137,7 +140,7 @@ from PAOFLOW import PAOFLOW
 
 # A PAOFLOW instance pointed at an existing QE .save directory.
 paoflow = PAOFLOW.PAOFLOW(
-    workpath='.', outputdir='output', savedir='gaas.save', verbose=True,
+    workpath='.', outputdir='output', savedir='Mg1O1.save', verbose=True,
 )
 
 # --- Phase 1: write the displaced-supercell QE inputs -------------------
@@ -449,6 +452,95 @@ p.raman_spectrum(..., method='all', laser_nm=[488.0, 532.0])
 
 ---
 
+## Vibrational dielectric ε(ω) and emissivity
+
+`vibrational_dielectric()` builds the **ionic (lattice) contribution** to the
+dielectric function from the polar zone-centre phonons and adds it to the
+electronic high-frequency tensor `ε∞`:
+
+```
+ε_ab(ω) = ε∞_ab + (e² / (ε₀ m_u V)) · Σ_ν  S_{ν,ab} / (ω_ν² − ω² − iωγ_ν)
+```
+
+where `S_{ν,ab} = Zbar_{ν,a} · Zbar_{ν,b}` is the **mode oscillator-strength
+tensor** built from the same mode effective charge vectors `Zbar_ν` used by
+`ir_spectrum()` (Gonze–Lee, *PRB* **55**, 10355). It reuses the harmonic force
+constants (Γ eigenvectors) and the `BORN` file (`Z*` **and** `ε∞`), so — like IR
+— it needs **no new SCF runs**:
+
+```python
+p.vibrational_dielectric(
+    supercell_matrix=2,
+    forces='qe',                       # rebuild fc2 -> Gamma eigenvectors
+    phonon_dir='phonon',
+    born_file='output/phonon/BORN',    # Z* and epsilon_inf
+    gamma=4.0,                         # phonon linewidth / Lorentzian damping (in 'units')
+    units='cm-1',
+    outdir='vibdielectric',
+    fname='phonon',
+)
+# -> output/vibdielectric/{epsr,epsi,eels,refl}_<ab>.dat
+#    output/phonon_vibdielectric_static.dat
+```
+
+Two static observables follow directly and are written to
+`<fname>_vibdielectric_static.dat`:
+
+- the **static dielectric tensor** `ε(0) = ε∞ + Σ_ν S_ν / ω_ν²` (the generalised
+  **Lyddane–Sachs–Teller** relation), and
+- the per-mode oscillator strengths `Tr(S_ν)/3` and frequencies.
+
+For a polar crystal `Re ε(ω) < 0` between `ω_TO` and `ω_LO` — the **reststrahlen
+band** of total reflection. Acoustic modes carry no dipole (`Zbar_ν = 0`) and a
+small relative cutoff excludes their residual `1/ω²`.
+
+> **Only `ε∞` is required, not the full electronic spectrum.** Phonon resonances
+> sit in the far-IR while electronic interband transitions sit in the eV–UV
+> range, so across the phonon window the electronic response is flat and equal to
+> `ε∞` (the high-frequency constant from the `BORN` file). The frequency-dependent
+> electronic `ε(ω)` from the optical pipeline is **not** needed. To stitch a full
+> IR→UV `ε(ω)` instead, combine the two as `ε_elec(ω) + ε_ionic(ω) − ε∞`
+> (subtracting one `ε∞` to avoid double-counting).
+
+### Reststrahlen emissivity (`emissivity=True`)
+
+By Kirchhoff's law an opaque surface emits what it does not reflect, so the
+spectral **emissivity** is `ε_emis(ω) = 1 − R(ω)`. Passing `emissivity=True`
+derives it from the vibrational `ε(ω)` by reusing the Fresnel/Kirchhoff/Planck
+helpers of the optical module ([Emissivity](emissivity)):
+
+```python
+p.vibrational_dielectric(
+    supercell_matrix=2,
+    forces='qe',
+    phonon_dir='phonon',
+    born_file='output/phonon/BORN',
+    gamma=4.0,
+    units='cm-1',
+    emissivity=True,
+    emis_angles=(0.0, 60.0),           # directional incidence angles (deg)
+    emis_ntheta=64,                    # polar samples for the hemispherical integral
+    emis_temperature=(300.0, 1000.0),  # Planck-weighted total emissivity
+    outdir='vibdielectric',
+)
+# -> output/vibdielectric/{refl,emis}_th{deg}_<comp>.dat   (directional)
+#    output/vibdielectric/emish_<comp>.dat                 (spectral hemispherical)
+#    output/vibdielectric/emist_<comp>.dat                 (temperature vs total)
+```
+
+For each diagonal component (`xx`, `yy`, `zz`) PAOFLOW writes the directional
+reflectivity/emissivity at each angle, the angle-averaged **spectral
+hemispherical** emissivity `emish_<comp>.dat`, and the Planck-weighted **total
+hemispherical** emissivity vs. temperature `emist_<comp>.dat`. In the
+reststrahlen band the reflectivity approaches 1, so the emissivity shows a deep
+dip there.
+
+> The total hemispherical emissivity is integrated over the far-IR grid only, so
+> it captures the **lattice (phonon) contribution** to the emissivity — combine
+> with the electronic optical run for the full broadband value.
+
+---
+
 ## DFT+U: injecting the HUBBARD card
 
 When the underlying SCF uses DFT+U, the displaced-supercell force calculations
@@ -510,6 +602,11 @@ Written under the PAOFLOW output directory (`workpath/outputdir`):
 | `<raman_dir>/mode-NNN-{plus,minus}/<prefix>.scf.in` | `raman_spectrum(generate=True)` | ±displaced primitive-cell SCF inputs (optical modes) |
 | `<fname>_raman_modes.dat` | `raman_spectrum(generate=False)` | per-mode frequency, activity, Stokes intensity, `a`, `γ²`, irrep |
 | `<fname>_raman_spectrum.dat` | `raman_spectrum(generate=False)` | broadened Raman spectrum (frequency vs. intensity) |
+| `<outdir>/{epsr,epsi,eels,refl}_<ab>.dat` | `vibrational_dielectric()` | vibrational `ε(ω)` (real/imag), energy-loss, normal-incidence reflectivity |
+| `<fname>_vibdielectric_static.dat` | `vibrational_dielectric()` | `ε∞`, ionic and static `ε(0)` tensors (generalised LST) + per-mode oscillator strengths |
+| `<outdir>/{refl,emis}_th{deg}_<comp>.dat` | `vibrational_dielectric(emissivity=True)` | directional reflectivity / emissivity `1 − R` at each incidence angle |
+| `<outdir>/emish_<comp>.dat` | `vibrational_dielectric(emissivity=True)` | spectral hemispherical emissivity |
+| `<outdir>/emist_<comp>.dat` | `vibrational_dielectric(emissivity=True)` | total hemispherical emissivity vs. temperature |
 
 `<fname>` defaults to `phonon`. Frequency `units` are `'THz'` (default) or
 `'cm-1'`.
@@ -530,8 +627,8 @@ pplt.plot_phonons(
     dos_file='output/phonon_dos.dat',
     labels_file='output/phonon_band.labels',
     units='cm-1',
-    title='GaAs phonons',
-    filename='gaas_phonon.png',     # omit to show interactively
+    title='MgO phonons',
+    filename='mgo_phonon.png',     # omit to show interactively
 )
 
 pplt.plot_phonon_thermal('output/phonon_thermal.dat')
@@ -554,6 +651,20 @@ pplt.plot_raman_spectrum(
     title='Raman spectrum', units='cm-1',
     filename='raman.png',
 )
+```
+
+The vibrational dielectric and the reststrahlen emissivity are plotted with the
+optical helper `plot_optical` (their files share the `epsr/epsi/emish` layout of
+the optical module, with the frequency axis in eV):
+
+```python
+# Re/Im epsilon(omega): the reststrahlen band is where Re eps < 0.
+pplt.plot_optical(['epsr', 'epsi'], path='output/vibdielectric', component='xx',
+                  title='Vibrational dielectric function')
+
+# Spectral hemispherical emissivity (1 - R), when emissivity=True was used.
+pplt.plot_optical(['emish'], path='output/vibdielectric', component='xx',
+                  title='Vibrational (reststrahlen) emissivity')
 ```
 
 ---
@@ -581,9 +692,14 @@ python main.phonon.py            # 'all' (default): generate -> run -> analyse
 
 When Born charges are enabled the same three phases also write, run and harvest
 the Born/dielectric calculation, so the resulting bands include the LO–TO
-splitting automatically. Edit the constants at the top of `main.phonon.py`
-(`SUPERCELL_MATRIX`, `DISPLACEMENT`, `MESH`, `BORN`, `BORN_METHOD`,
-`HUBBARD_FILE`, `MPI_QE`, `QE_PATH`, …) to tweak the run.
+splitting automatically. With Born charges on you are additionally asked whether
+to compute the **vibrational (ionic) dielectric** `ε(ω)` and its **reststrahlen
+emissivity** (and the phonon linewidth / emissivity temperature); when enabled,
+the `analyse` phase runs `vibrational_dielectric(...)` after the IR spectrum and
+`plot.phonon.py` adds the `ε(ω)` and emissivity plots. Edit the constants at the
+top of `main.phonon.py` (`SUPERCELL_MATRIX`, `DISPLACEMENT`, `MESH`, `BORN`,
+`BORN_METHOD`, `VIBDIELECTRIC`, `VIBDIELECTRIC_GAMMA`, `VIBDIELECTRIC_EMISSIVITY`,
+`VIBDIELECTRIC_EMIS_TEMP`, `HUBBARD_FILE`, `MPI_QE`, `QE_PATH`, …) to tweak the run.
 
 ### Raman workflow (`main.raman.py`)
 
@@ -755,17 +871,49 @@ raman_spectrum(supercell_matrix=None, primitive_matrix=None, forces='qe',
 | `freq_min`, `freq_max`, `npoints`, `gamma`, `units`, `fname` | Spectrum grid and output options, as in `ir_spectrum()`. Writes `<fname>_raman_modes.dat` and `<fname>_raman_spectrum.dat`. |
 | `generate` | `None` (auto: analyse when every displaced-cell save exists), `True` (force generate), `False` (force analyse). |
 
+### `PAOFLOW.vibrational_dielectric`
+
+```python
+vibrational_dielectric(supercell_matrix=None, primitive_matrix=None, forces='qe',
+                       phonon_dir='phonon', born_file=None, born=None,
+                       dielectric=None, gamma=4.0, freq_min=None, freq_max=None,
+                       npoints=2000, units='cm-1', emit_ev=True,
+                       emissivity=False, emis_angles=(0.0,), emis_ntheta=64,
+                       emis_temperature=(300.0,), outdir='vibdielectric',
+                       fname='phonon')
+```
+
+| Argument | Description |
+|----------|-------------|
+| `supercell_matrix`, `primitive_matrix` | As in `phonons()`; reused from a previous call when omitted. |
+| `forces` | Force source for the harmonic force constants (zone-centre eigenvectors), as in `phonons()`. |
+| `phonon_dir` | Sub-directory with the displaced supercells / `FORCE_SETS` and the `BORN` file. |
+| `born_file` | phonopy `BORN` file with `Z*` **and** `ε∞`; takes precedence over `born`/`dielectric`. |
+| `born`, `dielectric` | In-memory `Z*` `(natom, 3, 3)` and `ε∞` `(3, 3)`. Both are **required** (from a file, memory or a preceding `born_charges()` call). |
+| `gamma` | Phonon linewidth / Lorentzian damping (in `units`); scalar (all modes) or per-mode array. |
+| `freq_min`, `freq_max` | Frequency-axis limits (in `units`); defaults span 0 to just above the highest LO mode (captures the reststrahlen band). |
+| `npoints` | Points on the frequency grid. |
+| `units` | `'cm-1'` (default) or `'THz'`. |
+| `emit_ev` | Write the `eps{r,i}_<ab>.dat` frequency axis in eV (so they plot directly with `plot_optical`); otherwise in `units`. |
+| `emissivity` | Also derive the reststrahlen emissivity `1 − R` (directional, spectral hemispherical and Planck-weighted total). |
+| `emis_angles` | Incidence angles (deg) for the directional reflectivity/emissivity. |
+| `emis_ntheta` | Polar-angle samples for the hemispherical integral. |
+| `emis_temperature` | Temperature(s) (K) for the total hemispherical emissivity. |
+| `outdir` | Sub-directory for the per-component `ε(ω)` (and emissivity) files. |
+| `fname` | Output prefix; writes `<fname>_vibdielectric_static.dat` (`ε∞`, ionic, `ε(0)` + oscillator strengths). |
+
 ---
 
-## Worked example: GaAs
+## Worked example: MgO
 
-GaAs (FCC, `ibrav=2`, Ga + As) is a polar insulator and a good NAC test case.
-Starting from a converged `gaas.save`:
+MgO (rocksalt, `ibrav=2`, Mg + O) is a polar insulator and a clean test case for
+the NAC, the vibrational dielectric and the reststrahlen emissivity. Starting
+from a converged `Mg1O1.save`:
 
 ```python
 from PAOFLOW import PAOFLOW
 
-p = PAOFLOW.PAOFLOW(workpath='.', outputdir='output', savedir='gaas.save', verbose=True)
+p = PAOFLOW.PAOFLOW(workpath='.', outputdir='output', savedir='Mg1O1.save', verbose=True)
 
 # 1. Displaced-supercell inputs (2x2x2).
 p.phonons(supercell_matrix=2, displacement_distance=0.06, forces=None)
@@ -780,12 +928,25 @@ p.born_charges(method='dfpt', forces='qe')      # -> output/phonon/BORN
 p.phonons(supercell_matrix=2, forces='qe', ibrav=2,
           nac=True, born_file='output/phonon/BORN',
           mesh=[20, 20, 20], do_dos=True, units='cm-1')
+
+# 4. Vibrational dielectric + reststrahlen emissivity (no new SCF runs).
+p.vibrational_dielectric(supercell_matrix=2, forces='qe',
+                         born_file='output/phonon/BORN',
+                         gamma=4.0, units='cm-1',
+                         emissivity=True, emis_temperature=(300.0, 1000.0))
 ```
 
-Reference values (good convergence): `ε∞ ≈ 10.9`, `Z*(Ga) ≈ +2.18`,
-`Z*(As) ≈ −2.18`, `Σ Z* ≈ 0`. At Γ the NAC lifts the threefold-degenerate
-optical mode into a doubly-degenerate TO branch and a higher LO branch (the
-LO–TO splitting); without NAC the three optical modes are degenerate.
+Reference values (good convergence): `ε∞ ≈ 3.23`, `Z*(Mg) ≈ +2.00`,
+`Z*(O) ≈ −2.00`, `Σ Z* ≈ 0`. At Γ the NAC lifts the threefold-degenerate optical
+mode into a doubly-degenerate TO branch and a higher LO branch (the LO–TO
+splitting); without NAC the three optical modes are degenerate.
+
+The vibrational dielectric gives `ε∞ ≈ 3.23`, an ionic contribution `≈ 7.87` and
+hence a static `ε(0) ≈ 11.1`. The generalised LST ratio `√(ε(0)/ε∞) ≈ 1.85`
+matches the experimental `ω_LO/ω_TO ≈ 718/401 ≈ 1.79`. The hemispherical
+emissivity drops to `≈ 0.02` in the reststrahlen band (near-total reflection)
+and recovers to `≈ 1` outside it, giving a total hemispherical emissivity of
+`≈ 0.32` at 300 K (`≈ 0.38` at 1000 K).
 
 ---
 
@@ -806,14 +967,14 @@ LO–TO splitting); without NAC the three optical modes are degenerate.
 ## Roadmap
 
 Implemented today: the structure bridge (S0), the harmonic finite-displacement
-workflow (S1), Born charges / `ε∞` / LO–TO (S2), the IR spectrum (S3) and the
-non-resonant **and** independent-particle resonance Raman spectra (S4). Planned
-next stages (see [Phonon Module Plan](Phonon-Module-Plan)):
+workflow (S1), Born charges / `ε∞` / LO–TO (S2), the IR spectrum (S3), the
+non-resonant **and** independent-particle resonance Raman spectra (S4), and the
+vibrational (ionic) dielectric `ε(ω)` with its reststrahlen emissivity (S5).
+Planned next stages (see [Phonon Module Plan](Phonon-Module-Plan)):
 
 - **Phono3py (fc3):** anharmonic self-energy (`γ`, `Δ`), lattice thermal
-  conductivity, Grüneisen parameters.
-- **Vibrational dielectric function:** oscillator-strength model
-  `ε(ω) = ε∞ + Σ_ν S_ν / (ω_ν² − ω² − iωγ_ν)`.
+  conductivity, Grüneisen parameters (also feeding mode-resolved `γ_ν` into the
+  vibrational-dielectric / emissivity damping).
 - **Electron–phonon resonance Raman:** beyond the independent-particle
   `method='resonance'`, the full Kramers–Heisenberg / excitonic (BSE) cross-section
   from electron–phonon matrix elements (`raman_spectrum(method='elph')`), adding
