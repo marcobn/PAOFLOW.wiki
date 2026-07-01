@@ -28,6 +28,7 @@ charges and the LO–TO splitting.
 - [Infrared (IR) spectrum](#infrared-ir-spectrum)
 - [Raman spectrum](#raman-spectrum)
 - [Vibrational dielectric ε(ω) and emissivity](#vibrational-dielectric-εω-and-emissivity)
+- [Quasi-harmonic approximation (QHA)](#quasi-harmonic-approximation-qha)
 - [DFT+U: injecting the HUBBARD card](#dftu-injecting-the-hubbard-card)
 - [Output files](#output-files)
 - [Plotting](#plotting)
@@ -49,7 +50,8 @@ charges and the LO–TO splitting.
 | **S3** | Infrared (IR) spectrum from mode effective charges and zone-centre eigenvectors | ✅ Implemented |
 | **S4** | Non-resonant (Placzek) **and** IPA resonance Raman spectra by finite-difference `∂ε/∂Q` | ✅ Implemented |
 | **S5** | Vibrational (ionic) dielectric `ε(ω)` (reststrahlen, generalised LST) and the lattice **emissivity** `1 − R` | ✅ Implemented |
-| **S6+** | Phono3py (fc3 / anharmonic), electron–phonon | 🚧 Planned (see [Roadmap](#roadmap)) |
+| **S6** | Quasi-harmonic approximation (QHA): isotropic volume scan, EOS fit, `V(T)`, thermal expansion, `B(T)`, `C_p`, thermodynamic `γ(T)` and the mode-Grüneisen dispersion | ✅ Implemented |
+| **S7+** | Phono3py (fc3 / anharmonic), electron–phonon | 🚧 Planned (see [Roadmap](#roadmap)) |
 
 The public entry points currently available are
 [`PAOFLOW.phonons(...)`](#paoflowphonons),
@@ -57,7 +59,8 @@ The public entry points currently available are
 [`PAOFLOW.ir_spectrum(...)`](#paoflowir_spectrum),
 [`PAOFLOW.raman_spectrum(...)`](#paoflowraman_spectrum) and
 [`PAOFLOW.vibrational_dielectric(...)`](#paoflowvibrational_dielectric) (plus the low-level
-[`PAOFLOW.phonon_setup(...)`](#paoflowphonon_setup)).
+[`PAOFLOW.phonon_setup(...)`](#paoflowphonon_setup)) and
+[`PAOFLOW.quasi_harmonic(...)`](#paoflowquasi_harmonic).
 
 ---
 
@@ -95,10 +98,15 @@ src/PAOFLOW/phonon/
 └── do_born_charges.py  # Z* + epsilon assembly (sum rule, symmetrization, BORN)
 ```
 
+> The QHA driver lives in `do_qha.py` (volume scan, EOS fit, thermal expansion
+> and the mode-Grüneisen dispersion), the IR/Raman machinery in `do_ir_raman.py`
+> and the vibrational dielectric in `do_vibrational_dielectric.py`.
+
 | File | Key public functions |
 |------|----------------------|
 | `structure.py` | `paoflow_to_phonopy`, `phonopy_to_paoflow`, `primitive_atom_info` |
 | `do_phonopy.py` | `init_phonopy`, `generate_displacements`, `produce_force_constants`, `compute_phonon_bands`, `compute_phonon_dos`, `compute_thermal_properties`, `attach_nac` |
+| `do_qha.py` | `generate_qha_inputs`, `run_qha`, `compute_gruneisen_band` |
 | `io.py` | `write_displaced_supercells`, `harvest_qe_forces`, `ingest_force_sets`, `write_force_sets`, `write_born_file`, `read_born_file`, `read_hubbard_card`, `write_ph_epsil_input`, `harvest_ph_results`, `write_field_inputs`, `harvest_field_results` |
 | `do_born_charges.py` | `compute_born_and_epsilon` |
 
@@ -541,6 +549,101 @@ dip there.
 
 ---
 
+## Quasi-harmonic approximation (QHA)
+
+The QHA (Stage 6) adds *temperature-dependent* lattice properties by combining
+the static DFT energy `E(V)` with the harmonic vibrational free energy
+`F_vib(T, V)` sampled at several **isotropically strained volumes**. Minimising
+the Gibbs energy `G(T, p) = E(V) + F_vib(T, V) + pV` at each temperature yields
+the thermal expansion and the temperature dependence of the volume, bulk modulus
+and heat capacity — none of which exist in the strictly harmonic (fixed-volume)
+picture.
+
+For each sampled volume the workflow runs a **static SCF** (for `E(V)`) and a
+full **finite-displacement phonon** calculation (for `F_vib(T, V)`), then feeds
+the collected data to phonopy's [`PhonopyQHA`](https://phonopy.github.io/phonopy/qha.html).
+
+**Outputs** (all as functions of temperature unless noted):
+
+| Quantity | File | Units |
+|----------|------|-------|
+| Static energy–volume curve | `<fname>_ev.dat` | Å³, eV |
+| Equilibrium volume `V(T)` | `<fname>_volume.dat` | Å³ |
+| Volumetric thermal expansion `α(T)` | `<fname>_thermal_expansion.dat` | K⁻¹ |
+| Isothermal bulk modulus `B(T)` | `<fname>_bulk_modulus.dat` | GPa |
+| Gibbs free energy `G(T)` | `<fname>_gibbs.dat` | eV |
+| Heat capacity at constant pressure `C_p(T)` | `<fname>_heat_capacity.dat` | J/K/mol |
+| Thermodynamic Grüneisen `γ(T)` | `<fname>_gruneisen.dat` | – |
+| Mode Grüneisen dispersion `γ_qν(q)` | `<fname>_gruneisen_band.dat` (+ `.labels`) | – |
+
+`<fname>` defaults to `qha`.
+
+### Number of volumes
+
+The equation-of-state fit drives the choice of `nvolumes`:
+
+- **`nvolumes=5`** (default, recommended): the full four-parameter EOS fit via
+  `PhonopyQHA` (Vinet by default; `birch_murnaghan` or `murnaghan` also
+  available). A four-parameter EOS needs at least four volume points.
+- **`nvolumes=3`**: a low-order **parabolic** fit of `G(V; T)` at each
+  temperature. A quadratic is exactly determined by three points and is valid for
+  the small strains probed here; it produces the same set of output files (the
+  `eos` argument is ignored).
+
+`strain` (default `0.02`) sets the maximum linear strain of the scan, so the
+volumes span `Ω·(1 ± strain)³`.
+
+### Two-phase workflow
+
+Like the rest of the phonon module, `quasi_harmonic()` is **two-phase**: with
+`forces=None` it writes the QE inputs for every volume, and with `forces='qe'`
+it harvests them and runs the QHA.
+
+```python
+from PAOFLOW import PAOFLOW
+
+p = PAOFLOW.PAOFLOW(workpath='.', outputdir='output', savedir='Si.save', verbose=True)
+
+# --- Phase 1: write the per-volume static SCF + displaced-supercell inputs ---
+p.quasi_harmonic(supercell_matrix=2, displacement_distance=0.06,
+                 nvolumes=5, strain=0.02, forces=None)
+# -> output/qha/vol-00/{scf.in, supercell-001.in, ...}
+#    output/qha/vol-01/...  ...  output/qha/vol-04/...
+
+# --- Phase 2: run pw.x on every scf.in and supercell-*.in in each vol-NN ---
+
+# --- Phase 3: harvest E(V) + forces, fit the EOS, write the QHA tables -----
+p.quasi_harmonic(supercell_matrix=2, forces='qe', ibrav=2,
+                 nvolumes=5, strain=0.02, mesh=[20, 20, 20],
+                 t_min=0.0, t_max=1000.0, t_step=10.0,
+                 eos='vinet', pressure=0.0, units='cm-1')
+# -> output/qha_volume.dat, qha_thermal_expansion.dat, qha_bulk_modulus.dat,
+#    qha_gibbs.dat, qha_heat_capacity.dat, qha_gruneisen.dat,
+#    qha_ev.dat, qha_gruneisen_band.dat (+ .labels)
+```
+
+Each volume lives in its own `output/qha/vol-NN/` directory containing a static
+`scf.in` (for `E(V)`) and the phonopy displaced supercells; run `pw.x` on all of
+them before the analyse phase.
+
+### Mode Grüneisen dispersion
+
+Beyond the macroscopic `γ(T)`, the QHA also computes the **mode Grüneisen
+parameters** `γ_qν = −(V/ω_qν)·∂ω_qν/∂V` along a q-path — a dispersion-style
+plot analogous to the phonon bands. It uses the three volumes bracketing
+equilibrium via phonopy's `PhonopyGruneisen`, and resolves the q-path exactly
+like the phonon dispersion: an explicit `q_path` wins, otherwise the
+`ibrav`-derived high-symmetry path, otherwise the automatic `seekpath` path.
+
+Because `γ_qν` carries a `1/ω²` factor, the acoustic branches diverge as `ω → 0`
+at Γ. Modes whose frequency falls below `gruneisen_cutoff` (in the output
+`units`; default: 1 % of the maximum frequency) are masked (`nan`) so the plot
+simply leaves a gap near Γ instead of drawing spurious spikes. Pass
+`gruneisen_cutoff=0` to disable the masking, or set `gruneisen_band=False` to
+skip the dispersion entirely.
+
+---
+
 ## DFT+U: injecting the HUBBARD card
 
 When the underlying SCF uses DFT+U, the displaced-supercell force calculations
@@ -607,6 +710,16 @@ Written under the PAOFLOW output directory (`workpath/outputdir`):
 | `<outdir>/{refl,emis}_th{deg}_<comp>.dat` | `vibrational_dielectric(emissivity=True)` | directional reflectivity / emissivity `1 − R` at each incidence angle |
 | `<outdir>/emish_<comp>.dat` | `vibrational_dielectric(emissivity=True)` | spectral hemispherical emissivity |
 | `<outdir>/emist_<comp>.dat` | `vibrational_dielectric(emissivity=True)` | total hemispherical emissivity vs. temperature |
+| `qha/vol-NN/scf.in` | `quasi_harmonic(forces=None)` | per-volume static SCF (`E(V)`) |
+| `qha/vol-NN/supercell-*.in` | `quasi_harmonic(forces=None)` | per-volume displaced-supercell inputs |
+| `<fname>_ev.dat` | `quasi_harmonic(forces='qe')` | static energy–volume curve (Å³, eV) |
+| `<fname>_volume.dat` | `quasi_harmonic(forces='qe')` | equilibrium volume `V(T)` (Å³) |
+| `<fname>_thermal_expansion.dat` | `quasi_harmonic(forces='qe')` | volumetric thermal expansion `α(T)` (K⁻¹) |
+| `<fname>_bulk_modulus.dat` | `quasi_harmonic(forces='qe')` | isothermal bulk modulus `B(T)` (GPa) |
+| `<fname>_gibbs.dat` | `quasi_harmonic(forces='qe')` | Gibbs free energy `G(T)` (eV) |
+| `<fname>_heat_capacity.dat` | `quasi_harmonic(forces='qe')` | heat capacity `C_p(T)` (J/K/mol) |
+| `<fname>_gruneisen.dat` | `quasi_harmonic(forces='qe')` | thermodynamic Grüneisen `γ(T)` |
+| `<fname>_gruneisen_band.dat` / `.labels` | `quasi_harmonic(forces='qe')` | mode-Grüneisen dispersion `γ_qν(q)` (+ ticks) |
 
 `<fname>` defaults to `phonon`. Frequency `units` are `'THz'` (default) or
 `'cm-1'`.
@@ -632,6 +745,29 @@ pplt.plot_phonons(
 )
 
 pplt.plot_phonon_thermal('output/phonon_thermal.dat')
+```
+
+The quasi-harmonic results are plotted with `plot_qha` (a multi-panel figure of
+`V(T)`, `α(T)`, `B(T)`, `C_p(T)`, `γ(T)` and the static E–V curve) and the
+mode-Grüneisen dispersion with `plot_gruneisen_band`:
+
+```python
+pplt.plot_qha(
+    volume_file='output/qha_volume.dat',
+    thermal_expansion_file='output/qha_thermal_expansion.dat',
+    bulk_modulus_file='output/qha_bulk_modulus.dat',
+    heat_capacity_file='output/qha_heat_capacity.dat',
+    gruneisen_file='output/qha_gruneisen.dat',
+    ev_file='output/qha_ev.dat',
+    title='Quasi-harmonic approximation',
+)
+
+# Mode Gruneisen parameters along the q-path (dispersion style).
+pplt.plot_gruneisen_band(
+    'output/qha_gruneisen_band.dat',
+    labels_file='output/qha_gruneisen_band.labels',
+    title='Mode Grüneisen parameters',
+)
 ```
 
 The IR and Raman spectra have their own helpers (a continuous curve with
@@ -681,7 +817,8 @@ paoflow-gen            # then choose the "phonon" workflow at the prompt
 You are prompted for the supercell multiplicity, displacement amplitude, q-mesh,
 frequency units, thermal-property toggle, pseudopotential directory, the
 optional HUBBARD input file, whether to compute Born charges (and which method),
-and the `pw.x` launch command. The generated `main.phonon.py` runs in phases:
+whether to run the quasi-harmonic approximation, and the `pw.x` command (which
+may carry flags, e.g. `pw.x -npool 4`). The generated `main.phonon.py` runs in phases:
 
 ```bash
 python main.phonon.py generate   # write displaced-supercell (+ Born) QE inputs
@@ -696,10 +833,16 @@ splitting automatically. With Born charges on you are additionally asked whether
 to compute the **vibrational (ionic) dielectric** `ε(ω)` and its **reststrahlen
 emissivity** (and the phonon linewidth / emissivity temperature); when enabled,
 the `analyse` phase runs `vibrational_dielectric(...)` after the IR spectrum and
-`plot.phonon.py` adds the `ε(ω)` and emissivity plots. Edit the constants at the
-top of `main.phonon.py` (`SUPERCELL_MATRIX`, `DISPLACEMENT`, `MESH`, `BORN`,
-`BORN_METHOD`, `VIBDIELECTRIC`, `VIBDIELECTRIC_GAMMA`, `VIBDIELECTRIC_EMISSIVITY`,
-`VIBDIELECTRIC_EMIS_TEMP`, `HUBBARD_FILE`, `MPI_QE`, `QE_PATH`, …) to tweak the run.
+`plot.phonon.py` adds the `ε(ω)` and emissivity plots. When the **quasi-harmonic**
+approximation is enabled you are asked for the number of volumes (`5` or `3`),
+the maximum strain, the EOS, the temperature grid and the pressure; the three
+phases then also write, run and harvest the per-volume `qha/vol-NN/` inputs, and
+`plot.phonon.py` adds the QHA panels and the mode-Grüneisen dispersion. Edit the
+constants at the top of `main.phonon.py` (`SUPERCELL_MATRIX`, `DISPLACEMENT`,
+`MESH`, `BORN`, `BORN_METHOD`, `VIBDIELECTRIC`, `VIBDIELECTRIC_GAMMA`,
+`VIBDIELECTRIC_EMISSIVITY`, `VIBDIELECTRIC_EMIS_TEMP`, `QHA`, `QHA_NVOLUMES`,
+`QHA_STRAIN`, `QHA_EOS`, `QHA_TMIN`, `QHA_TMAX`, `QHA_TSTEP`, `QHA_PRESSURE`,
+`HUBBARD_FILE`, `MPI_QE`, `QE_PW`, `QE_PH`, …) to tweak the run.
 
 ### Raman workflow (`main.raman.py`)
 
@@ -902,6 +1045,38 @@ vibrational_dielectric(supercell_matrix=None, primitive_matrix=None, forces='qe'
 | `outdir` | Sub-directory for the per-component `ε(ω)` (and emissivity) files. |
 | `fname` | Output prefix; writes `<fname>_vibdielectric_static.dat` (`ε∞`, ionic, `ε(0)` + oscillator strengths). |
 
+### `PAOFLOW.quasi_harmonic`
+
+```python
+quasi_harmonic(supercell_matrix=None, primitive_matrix=None,
+               displacement_distance=None, nvolumes=5, strain=0.02,
+               forces=None, qha_dir='qha', pp_dir=None, prefix=None, kgrid=None,
+               hubbard_card=None, hubbard_file=None, mesh=None,
+               t_min=0.0, t_max=1000.0, t_step=10.0, eos='vinet', pressure=0.0,
+               ibrav=None, q_path=None, q_labels=None, q_npoints=101,
+               gruneisen_band=True, gruneisen_cutoff=None, units='THz', fname='qha')
+```
+
+| Argument | Description |
+|----------|-------------|
+| `supercell_matrix`, `primitive_matrix`, `displacement_distance` | Finite-displacement settings, as in `phonons()`; required on the first call. |
+| `nvolumes` | Number of sampled volumes: `5` (full EOS fit, default) or `3` (parabolic `G(V; T)` fit). |
+| `strain` | Maximum linear strain of the scan; volumes span `Ω·(1 ± strain)³` (default `0.02`). |
+| `forces` | `None` → write the per-volume QE inputs; `'qe'` → harvest the outputs and run the QHA. |
+| `qha_dir` | Sub-directory (under `outputdir`) holding the `vol-NN` directories. |
+| `pp_dir`, `prefix`, `kgrid` | QE-input settings, as in `phonons()`. |
+| `hubbard_file` / `hubbard_card` | DFT+U `HUBBARD` card injected into every QE input (on-site `U` only). |
+| `mesh` | q-mesh for the per-volume thermal properties (default `[20, 20, 20]`). |
+| `t_min`, `t_max`, `t_step` | Temperature grid (K). |
+| `eos` | Equation of state for `nvolumes ≥ 4`: `'vinet'` (default), `'birch_murnaghan'` or `'murnaghan'`. |
+| `pressure` | External pressure (GPa) added as a `pV` term. |
+| `ibrav` | QE Bravais-lattice index used to derive the default q-path for the mode-Grüneisen dispersion. |
+| `q_path`, `q_labels`, `q_npoints` | Explicit dispersion path / labels / density for the Grüneisen band. |
+| `gruneisen_band` | Also compute the mode-Grüneisen dispersion `γ_qν(q)` (default `True`). |
+| `gruneisen_cutoff` | Frequency cutoff (in `units`) masking the acoustic `1/ω²` divergence near Γ; `None` → 1 % of the max frequency, `0` → no masking. |
+| `units` | Frequency units for the Grüneisen-band frequencies, `'THz'` (default) or `'cm-1'`. |
+| `fname` | Output prefix (default `qha`); writes the `<fname>_*.dat` tables listed under [Output files](#output-files). |
+
 ---
 
 ## Worked example: MgO
@@ -961,6 +1136,9 @@ and recovers to `≈ 1` outside it, giving a total hemispherical emissivity of
 | `ph.x` fails with DFT+U+V | The DFPT electric-field response does not support intersite `U+V`. Use `method='field'` with `hubbard_file=`, or restrict to on-site `U`. |
 | Optical frequencies too low | Supercell too small. Increase `supercell_matrix` (at the cost of more / larger `pw.x` runs). |
 | Automatic q-path missing | Provide `ibrav=`, or install `seekpath` (in the `phonon` extra), or pass an explicit `q_path`/`q_labels`. |
+| Grüneisen dispersion spikes near Γ | Expected acoustic `1/ω²` divergence; raise `gruneisen_cutoff` (in the output `units`) or keep the auto default. |
+| Grüneisen dispersion skipped | No `ibrav` and `seekpath` not installed. Pass `ibrav`/`q_path` to `quasi_harmonic()` or install `seekpath`. |
+| `Failed to fit to "vinet" equation of states` | A four-parameter EOS needs ≥ 4 volumes. Use `nvolumes=5`, or `nvolumes=3` (parabolic fit). |
 
 ---
 
@@ -973,8 +1151,9 @@ vibrational (ionic) dielectric `ε(ω)` with its reststrahlen emissivity (S5).
 Planned next stages (see [Phonon Module Plan](Phonon-Module-Plan)):
 
 - **Phono3py (fc3):** anharmonic self-energy (`γ`, `Δ`), lattice thermal
-  conductivity, Grüneisen parameters (also feeding mode-resolved `γ_ν` into the
-  vibrational-dielectric / emissivity damping).
+  conductivity, and the anharmonic (three-phonon) corrections beyond the
+  quasi-harmonic mode-Grüneisen picture already provided by
+  [`quasi_harmonic`](#paoflowquasi_harmonic).
 - **Electron–phonon resonance Raman:** beyond the independent-particle
   `method='resonance'`, the full Kramers–Heisenberg / excitonic (BSE) cross-section
   from electron–phonon matrix elements (`raman_spectrum(method='elph')`), adding
